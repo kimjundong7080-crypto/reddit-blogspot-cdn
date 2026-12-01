@@ -1,8 +1,9 @@
-/* Reddit-style Blogger YouTube post list — v1.2.159 */
+/* Reddit-style Blogger YouTube post list — v1.2.160 */
 (function(){
   if(window.__ytPosts)return; window.__ytPosts=1;
   /* 홈 랜딩은 techlifeworld.com 전용. shutupquick.com / deepstronglove.com은
-     홈(/)으로 들어올 때마다 최근 글 10개를 한 칸씩 순환해 "맨 위 시작글"을 바꾼다.
+     홈(/)으로 들어오거나 홈 버튼을 누를 때마다 최근 글 10개 중 하나를 무작위로 골라
+     그 글로 이동한다(같은 글이 연속으로 나오지 않게만 한다).
      (techlifeworld.com 동작은 변경하지 않음) */
   var JT_NO_LANDING=/(^|\.)(shutupquick|deepstronglove)\.com$/i.test(location.hostname);
   var JT_LATEST_KEY='jt-latest-post';
@@ -30,29 +31,72 @@
   function jtWriteHomePool(pool){
     try{localStorage.setItem(JT_HOME_KEY,JSON.stringify(pool));}catch(e){}
   }
-  /* 최근 글 목록을 한 칸씩 돌려, 같은 글이 연속으로 맨 위에 오지 않게 한다. */
-  function jtNextHomeHref(pool){
-    var list=pool.hrefs,len=list.length;
-    var i=Math.floor(Number(pool.i)||0);
-    i=((i%len)+len)%len;
-    var href=list[i];
-    if(len>1&&href===pool.last){i=(i+1)%len;href=list[i];}
-    return {href:href,i:(i+1)%len};
+  function jtSamePage(href){
+    try{return new URL(href,location.href).pathname===location.pathname;}catch(e){return false;}
+  }
+  /* 최근 글 목록에서 무작위로 한 글을 고른다. 바로 전에 보여 준 글과 지금 보고 있는 글은 피한다. */
+  function jtRandomHomeHit(pool){
+    var list=(pool&&pool.hrefs)||[],len=list.length;
+    if(!len)return null;
+    var i=Math.floor(Math.random()*len),tries=0;
+    while(tries++<len-1&&((len>1&&list[i]===pool.last)||jtSamePage(list[i])))i=(i+1)%len;
+    return {href:list[i],i:i};
   }
   function jtRotateHome(pool){
-    var hit=jtNextHomeHref(pool);
-    jtWriteHomePool({hrefs:pool.hrefs,t:pool.t||Date.now(),i:hit.i,last:hit.href});
+    var hit=jtRandomHomeHit(pool);
+    if(!hit)return '';
+    jtWriteHomePool({hrefs:pool.hrefs,t:pool.t||Date.now(),last:hit.href});
     return hit.href;
   }
+  /* 홈 버튼이 향할 무작위 글. 캐시된 목록이 없거나 오래됐으면 '' */
+  function jtHomeHref(){
+    var pool=jtReadHomePool();
+    if(!pool||Date.now()-(pool.t||0)>=JT_HOME_POOL_MS)return '';
+    return jtRotateHome(pool);
+  }
+  /* 첫 피드 페이지에서 최근 글 목록을 다시 채운다(직전 글 기억은 유지). */
+  function jtStoreHomePool(entries){
+    var prev=jtReadHomePool(),hrefs=[];
+    for(var i=0;i<entries.length&&hrefs.length<JT_HOME_POOL_SIZE;i++){
+      var h=jtEntryHref(entries[i]);
+      if(h&&hrefs.indexOf(h)<0)hrefs.push(h);
+    }
+    if(hrefs.length)jtWriteHomePool({hrefs:hrefs,t:Date.now(),last:prev?prev.last:''});
+  }
   function jtApplyLatestLinks(href){
-    if(!JT_NO_LANDING||!href)return;
+    if(!JT_NO_LANDING)return;
+    var target=jtHomeHref()||href;
+    if(!target)return;
     var q=document.querySelector('#jtQuickNav .jt-qn-btn');
-    if(q)q.href=href;
+    if(q)q.href=target;
     var as=document.querySelectorAll('.rd3-nav a');
     for(var i=0;i<as.length;i++){
       var a=as[i],t=(a.textContent||'').trim().toLowerCase();
-      if(a.getAttribute('href')==='/'||t==='home')a.href=href;
+      if(a.getAttribute('href')==='/'||t==='home')a.href=target;
     }
+  }
+  /* 홈 버튼·메뉴의 Home 링크는 누를 때마다 새로 무작위 글을 고른다. */
+  function jtIsHomeLink(a){
+    if(!a||!a.closest)return false;
+    if(a.closest('#jtQuickNav'))return true;
+    if(a.closest('.rd3-nav')){
+      var t=(a.textContent||'').trim().toLowerCase();
+      return t==='home'||a.getAttribute('href')==='/';
+    }
+    return false;
+  }
+  function initRandomHome(){
+    if(!JT_NO_LANDING||window.__jtRandomHome)return;
+    window.__jtRandomHome=1;
+    document.addEventListener('click',function(e){
+      var a=e.target&&e.target.closest?e.target.closest('a'):null;
+      if(!a||!jtIsHomeLink(a))return;
+      if(e.defaultPrevented||e.button||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+      /* 목록이 없으면 '/'로 보낸다 — 그 페이지의 리다이렉트가 무작위 글을 고른다. */
+      var target=jtHomeHref()||'/';
+      e.preventDefault();
+      location.href=target;
+    },true);
   }
   function jtEntryHref(e){
     var links=(e&&e.link)||[];
@@ -65,8 +109,8 @@
       location.replace(jtRotateHome(homePool));
       return;
     }
-    var staleHref=homePool?jtNextHomeHref(homePool).href:'';
-    var homeFallback=staleHref||(location.pathname==='/p/home.html'?'/':'');
+    var staleHit=homePool?jtRandomHomeHit(homePool):null;
+    var homeFallback=(staleHit&&staleHit.href)||(location.pathname==='/p/home.html'?'/':'');
     var latestTimer=setTimeout(function(){if(homeFallback)location.replace(homeFallback);},8000);
     fetch('/feeds/posts/default?alt=json&max-results='+JT_HOME_POOL_SIZE,{cache:'no-store'})
       .then(function(r){return r.json();})
@@ -80,7 +124,7 @@
         }
         if(hrefs.length){
           jtSaveLatest(hrefs[0]);
-          var fresh={hrefs:hrefs,t:Date.now(),i:homePool?(Number(homePool.i)||0):0,last:homePool?homePool.last:''};
+          var fresh={hrefs:hrefs,t:Date.now(),last:homePool?homePool.last:''};
           location.replace(jtRotateHome(fresh));
         }else if(homeFallback)location.replace(homeFallback);
       })
@@ -213,7 +257,7 @@
     nav.setAttribute('aria-label','빠른 이동');
     var home=document.createElement('a');
     home.className='jt-qn-btn';
-    home.href=JT_NO_LANDING?(jtReadLatest()||'/'):'/';
+    home.href=JT_NO_LANDING?(jtHomeHref()||jtReadLatest()||'/'):'/';
     home.title='홈';
     home.setAttribute('aria-label','홈');
     home.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>';
@@ -678,6 +722,7 @@
     initTheme();
     initInlineTextColorFix();
     initQuickNav();
+    initRandomHome();
     dockQuickControls();
     bindDockControls();
     initExpanders();
@@ -897,6 +942,7 @@
         if(nextStart===1&&entries[0]){
           var latestHref=jtEntryHref(entries[0]);
           jtSaveLatest(latestHref);
+          jtStoreHomePool(entries);
           jtApplyLatestLinks(latestHref);
         }
         nextStart+=entries.length;
